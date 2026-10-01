@@ -129,10 +129,37 @@ Full decrypted sessions exist, including three full matches:
 - Heartbeats: cmd 0x0001 ver 0, about every 5 s (`diarkis-transcripts/heartbeat.txt:4,17`, live examples at `matchmaking-stream43.txt:22-33`). Plaintext layout at [Diarkis.md:L352-L373](https://github.com/DB-Breakers-Legacy/DBTB-API-Documentation/blob/master/md/Structure/Diarkis.md#L352-L373).
 - The direct player-to-player protocol (the `0b0e0e0d` / `0d0e0a0f` family): [Diarkis.md:L785-L820](https://github.com/DB-Breakers-Legacy/DBTB-API-Documentation/blob/master/md/Structure/Diarkis.md#L785-L820).
 
+Unabridged versions of the three full-match transcripts (no cmd-104 elision; 1.0M to 1.6M lines each) exist as one zip per match: `m34-sessionhost-1474-1475-full.zip`, `more-matches-sessionhost-809-813-full.zip`, `more-matches-sessionhost-2295-2296-full.zip`.
+
 ## Working code
 
 The [Breaker-Server](https://github.com/DB-Breakers-Legacy/Breaker-Server) repo implements all of the above: [`src/diarkis/crypto.py`](https://github.com/DB-Breakers-Legacy/Breaker-Server/blob/main/src/diarkis/crypto.py) (AES/HMAC), [`src/diarkis/envelope.py`](https://github.com/DB-Breakers-Legacy/Breaker-Server/blob/main/src/diarkis/envelope.py), [`src/diarkis/fragment.py`](https://github.com/DB-Breakers-Legacy/Breaker-Server/blob/main/src/diarkis/fragment.py), [`src/diarkis/header.py`](https://github.com/DB-Breakers-Legacy/Breaker-Server/blob/main/src/diarkis/header.py), plus [`src/diarkis_peer.py`](https://github.com/DB-Breakers-Legacy/Breaker-Server/blob/phase-2-diarkis-peer/src/diarkis_peer.py) (on the `phase-2-diarkis-peer` branch). The test [`tests/diarkis/test_golden_transcripts.py`](https://github.com/DB-Breakers-Legacy/Breaker-Server/blob/main/tests/diarkis/test_golden_transcripts.py) replays these transcripts through the parser and decryptor and asserts every recorded plaintext matches, so the layouts in this document are verified by an executable test.
 
 ## Still unknown
 
-From [Diarkis.md:L821-L871](https://github.com/DB-Breakers-Legacy/DBTB-API-Documentation/blob/master/md/Structure/Diarkis.md#L821-L871): the cmd 104 property-bag head/tail bytes, cmd 12116 (one occurrence), cmd 101's leading u32, the P2P type-0x05 ack semantics, the 0c0c directory flag flip, and the handout `[1,1]` tail. EACK also stays on this list, since no capture contains one. Everything else from the feedback list is answered above.
+Status 2026-09-30: none of these block the server implementation. Each item has a named resolution path. The full list with evidence: [Diarkis.md:L821-L871](https://github.com/DB-Breakers-Legacy/DBTB-API-Documentation/blob/master/md/Structure/Diarkis.md#L821-L871). The unabridged full-match transcripts (every cmd-104 message, see section 8) are now available for the cmd-104 and cmd-12116 items.
+
+Resolvable by Ghidra static analysis in the analysis sandbox (no new data needed):
+
+| unknown | what we know | resolution path |
+|---|---|---|
+| 0c0c directory flag flip (`0000`/`0f0f`) | cleartext protocol, no key material involved | client-side 0x0c0c sender/receiver code |
+| P2P type-0x05 semantics | 8-byte packet ~21 ms after every type-4 reliable message, echoes its header (3091 = 3091 on stream 164); behaves as the type-4 ack | client P2P sender/receiver code |
+| handout `[1,1]` tail | two u32 at `this+0x168/0x16c`, constant across all 32 handout responses | exe reads of those two offsets |
+| EACK (type 6) | never observed in 48 decrypted sessions | RUDP transport code; if this build has no send path for type 6, close as "reserved, unused" |
+| cmd 104 property-bag head/tail | first push carries an 8-byte head (`u64le 0xff01`) and 8-byte tail (`00 2b ef ef 07 00 00 00`); bytes fully dumped at frames 18145/18150/18152/18155 | game-side record parser at `FUN_140d8d250`; fallback is a breakpoint on the cmd-0x68 callback in the offline-execution branch |
+
+Resolvable only with new captures (recorded with SSLKEYLOGFILE enabled):
+
+| unknown | what we know | resolution path |
+|---|---|---|
+| cmd 12116 (0x2f54) | one occurrence ever | a capture where it recurs, or the matchmaking push handler in Ghidra |
+| cmd 101's leading u32 | correlates with the HTTPS session token in 2 samples | more captured auth sessions to confirm |
+| handout `[1,1]` tail | (alternate path) | a capture where the pair differs from `[1,1]` |
+
+Closable without further work:
+
+- P2P type-4 payload internals (u8/u32 tags): game-state logic that the server relays opaquely. Not required for the server implementation; mark "won't resolve, not needed."
+- `matchmaking data 3.pcapng` stream 17: the handout predates keylog coverage, so the keys were never captured. Unrecoverable unless the keys surface elsewhere.
+
+Once Breaker-Server is live there is a stronger answer for the capture-dependent items: the server generates every key set itself, so clients pointed at it produce fully decryptable traffic by construction, and rare paths can be triggered on demand.
